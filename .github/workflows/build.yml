@@ -393,6 +393,19 @@ jobs:
               | sort
           }
 
+          host_bin=/mnt/src/out/host/linux-x86/bin
+          avb_key=/mnt/src/external/avb/test/data/testkey_rsa2048.pem
+          avbtool() {
+            PATH="${host_bin}:${PATH}" "${host_bin}/avbtool" "$@"
+          }
+          avb_fields() {
+            avbtool info_image --image "$1" \
+              | grep -E '^(Public key \(sha1\)|Algorithm|Rollback Index|Rollback Index Location|Flags):|^ +(Hash Algorithm|Partition Name|Data Block Size|Hash Block Size|FEC num roots|Flags|Prop):'
+          }
+          avb_value() {
+            sed -n "s/^ *$1: *//p" <<<"${avb_info}" | head -n 1
+          }
+
           if ! sudo modprobe erofs; then
             sudo apt-get install -y "linux-modules-extra-$(uname -r)"
             sudo modprobe erofs
@@ -402,6 +415,38 @@ jobs:
           sudo mount -o ro,loop,noload system.img erofs-work/ext4
           sudo mkfs.erofs -zlz4hc,12 -b4096 -Lsystem -E^xattr-name-filter system-erofs.img erofs-work/ext4
           sudo fsck.erofs system-erofs.img
+          sudo chown "$(id -u):$(id -g)" system-erofs.img
+
+          # first stage init verifies /system against the vbmeta in its own avb footer, so the
+          # erofs image needs the same footer as the signed ext4 image
+          avb_info=$(avbtool info_image --image system.img)
+          avb_args=(
+            --partition_name "$(avb_value 'Partition Name')"
+            --hash_algorithm "$(avb_value 'Hash Algorithm')"
+            --block_size "$(avb_value 'Data Block Size' | cut -d' ' -f1)"
+            --algorithm "$(avb_value 'Algorithm')"
+            --rollback_index "$(avb_value 'Rollback Index')"
+            --rollback_index_location "$(avb_value 'Rollback Index Location')"
+          )
+          fec_roots=$(avb_value 'FEC num roots')
+          if [ "${fec_roots:-0}" -gt 0 ]; then
+            avb_args+=(--fec_num_roots "${fec_roots}")
+          else
+            avb_args+=(--do_not_generate_fec)
+          fi
+          prop_re="^ +Prop: ([^ ]+) -> '(.*)'$"
+          while IFS= read -r line; do
+            if [[ $line =~ $prop_re ]]; then
+              avb_args+=(--prop "${BASH_REMATCH[1]}:${BASH_REMATCH[2]}")
+            fi
+          done <<<"${avb_info}"
+          avbtool add_hashtree_footer --image system-erofs.img --key "${avb_key}" "${avb_args[@]}"
+          # verify_image reads the hashtree data from <dir>/<partition>.img
+          mkdir -p erofs-work/avb
+          ln -s ../../system-erofs.img "erofs-work/avb/$(avb_value 'Partition Name').img"
+          avbtool verify_image --image "erofs-work/avb/$(avb_value 'Partition Name').img" --key "${avb_key}"
+          diff -u <(avb_fields system.img) <(avb_fields system-erofs.img)
+
           sudo mount -o ro,loop system-erofs.img erofs-work/erofs
 
           for fs in ext4 erofs; do
@@ -411,7 +456,6 @@ jobs:
           diff -u erofs-work/ext4.meta erofs-work/erofs.meta
           diff -u erofs-work/ext4.xattr erofs-work/erofs.xattr
 
-          sudo chown "$(id -u):$(id -g)" system-erofs.img
           ls -lh system-erofs.img
       - id: compress
         name: Compress image and generate zsync and checksums
