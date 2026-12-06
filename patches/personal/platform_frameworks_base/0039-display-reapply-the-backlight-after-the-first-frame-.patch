@@ -1,0 +1,194 @@
+From 0a150439de01f4b909c27b189dd826dd305ff35d Mon Sep 17 00:00:00 2001
+From: Langsdorff <131063968+clangsdorff@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 13:02:48 +0300
+Subject: [PATCH 39/39] display: reapply the backlight after the first frame on
+ power on
+
+surfaceflinger reports when the first frame after a display power on
+has been presented. on mtk the backlight write issued with the power
+on is dropped by the panel, and lights service never sends the same
+value again because it skips unchanged states.
+
+forward the new display event to the local display adapter and resend
+the last backlight state to the lights hal when it arrives.
+---
+ .../android/view/DisplayEventReceiver.java    | 14 +++++++++++
+ .../jni/android_view_DisplayEventReceiver.cpp | 18 +++++++++++++++
+ .../server/display/LocalDisplayAdapter.java   | 23 +++++++++++++++++++
+ .../android/server/lights/LightsService.java  |  9 ++++++++
+ .../android/server/lights/LogicalLight.java   |  6 +++++
+ 5 files changed, 70 insertions(+)
+
+diff --git a/core/java/android/view/DisplayEventReceiver.java b/core/java/android/view/DisplayEventReceiver.java
+index 0636dc646..5b2a5f84b 100644
+--- a/core/java/android/view/DisplayEventReceiver.java
++++ b/core/java/android/view/DisplayEventReceiver.java
+@@ -315,6 +315,14 @@ public abstract class DisplayEventReceiver {
+     public void onHdcpLevelsChanged(long physicalDisplayId, int connectedLevel, int maxLevel) {
+     }
+ 
++    /**
++     * Called when the first frame after a display power on has reached the screen.
++     *
++     * @param physicalDisplayId Stable display ID that uniquely describes a (display, port) pair.
++     */
++    public void onPowerOnFramePresented(long physicalDisplayId) {
++    }
++
+     /**
+      * Represents a mapping between a UID and an override frame rate
+      */
+@@ -401,4 +409,10 @@ public abstract class DisplayEventReceiver {
+         onHdcpLevelsChanged(physicalDisplayId, connectedLevel, maxLevel);
+     }
+ 
++    // Called from native code.
++    @SuppressWarnings("unused")
++    private void dispatchPowerOnFramePresented(long physicalDisplayId) {
++        onPowerOnFramePresented(physicalDisplayId);
++    }
++
+ }
+diff --git a/core/jni/android_view_DisplayEventReceiver.cpp b/core/jni/android_view_DisplayEventReceiver.cpp
+index 54ffc67d4..91ddffabc 100644
+--- a/core/jni/android_view_DisplayEventReceiver.cpp
++++ b/core/jni/android_view_DisplayEventReceiver.cpp
+@@ -43,6 +43,7 @@ static struct {
+     jmethodID dispatchModeChangedWithFrameRateOverrides;
+     jmethodID dispatchModeRejected;
+     jmethodID dispatchHdcpLevelsChanged;
++    jmethodID dispatchPowerOnFramePresented;
+ 
+     struct {
+         jclass clazz;
+@@ -131,6 +132,7 @@ private:
+     void dispatchNullEvent(nsecs_t timestamp, PhysicalDisplayId displayId) override {}
+     void dispatchHdcpLevelsChanged(PhysicalDisplayId displayId, int connectedLevel,
+                                    int maxLevel) override;
++    void dispatchPowerOnFramePresented(PhysicalDisplayId displayId) override;
+ };
+ 
+ NativeDisplayEventReceiver::NativeDisplayEventReceiver(JNIEnv* env, jobject receiverWeak,
+@@ -339,6 +341,19 @@ void NativeDisplayEventReceiver::dispatchHdcpLevelsChanged(PhysicalDisplayId dis
+     mMessageQueue->raiseAndClearException(env, "dispatchHdcpLevelsChanged");
+ }
+ 
++void NativeDisplayEventReceiver::dispatchPowerOnFramePresented(PhysicalDisplayId displayId) {
++    JNIEnv* env = AndroidRuntime::getJNIEnv();
++
++    ScopedLocalRef<jobject> receiverObj(env, GetReferent(env, mReceiverWeakGlobal));
++    if (receiverObj.get()) {
++        env->CallVoidMethod(receiverObj.get(),
++                            gDisplayEventReceiverClassInfo.dispatchPowerOnFramePresented,
++                            displayId.value);
++    }
++
++    mMessageQueue->raiseAndClearException(env, "dispatchPowerOnFramePresented");
++}
++
+ static jlong nativeInit(JNIEnv* env, jclass clazz, jobject receiverWeak, jobject vsyncEventDataWeak,
+                         jobject messageQueueObj, jint eventRegistration, jlong layerHandle) {
+     sp<MessageQueue> messageQueue = android_os_MessageQueue_getMessageQueue(env, messageQueueObj);
+@@ -432,6 +447,9 @@ int register_android_view_DisplayEventReceiver(JNIEnv* env) {
+     gDisplayEventReceiverClassInfo.dispatchHdcpLevelsChanged =
+             GetMethodIDOrDie(env, gDisplayEventReceiverClassInfo.clazz, "dispatchHdcpLevelsChanged",
+                              "(JII)V");
++    gDisplayEventReceiverClassInfo.dispatchPowerOnFramePresented =
++            GetMethodIDOrDie(env, gDisplayEventReceiverClassInfo.clazz,
++                             "dispatchPowerOnFramePresented", "(J)V");
+ 
+     jclass frameRateOverrideClazz =
+             FindClassOrDie(env, "android/view/DisplayEventReceiver$FrameRateOverride");
+diff --git a/services/core/java/com/android/server/display/LocalDisplayAdapter.java b/services/core/java/com/android/server/display/LocalDisplayAdapter.java
+index 7e0ff4edd..3dfbff20b 100644
+--- a/services/core/java/com/android/server/display/LocalDisplayAdapter.java
++++ b/services/core/java/com/android/server/display/LocalDisplayAdapter.java
+@@ -1805,6 +1805,7 @@ final class LocalDisplayAdapter extends DisplayAdapter {
+                 long presentationDeadlineNanos, DisplayEventReceiver.FrameRateOverride[] overrides,
+                 float[] supportedRefreshRates);
+         void onHdcpLevelsChanged(long physicalDisplayId, int connectedLevel, int maxLevel);
++        default void onPowerOnFramePresented(long physicalDisplayId) {}
+ 
+     }
+ 
+@@ -1842,6 +1843,11 @@ final class LocalDisplayAdapter extends DisplayAdapter {
+         public void onHdcpLevelsChanged(long physicalDisplayId, int connectedLevel, int maxLevel) {
+             mListener.onHdcpLevelsChanged(physicalDisplayId, connectedLevel, maxLevel);
+         }
++
++        @Override
++        public void onPowerOnFramePresented(long physicalDisplayId) {
++            mListener.onPowerOnFramePresented(physicalDisplayId);
++        }
+     }
+ 
+     private final class LocalDisplayEventListener implements DisplayEventListener {
+@@ -1921,6 +1927,17 @@ final class LocalDisplayAdapter extends DisplayAdapter {
+                 device.onHdcpLevelsChangedLocked(connectedLevel, maxLevel);
+             }
+         }
++
++        @Override
++        public void onPowerOnFramePresented(long physicalDisplayId) {
++            final LocalDisplayDevice device;
++            synchronized (getSyncRoot()) {
++                device = mDevices.get(physicalDisplayId);
++            }
++            if (device != null) {
++                device.mBacklightAdapter.reapply();
++            }
++        }
+     }
+ 
+     @VisibleForTesting
+@@ -2043,6 +2060,12 @@ final class LocalDisplayAdapter extends DisplayAdapter {
+             }
+         }
+ 
++        void reapply() {
++            if (!mUseSurfaceControlBrightness && !mForceSurfaceControl && mBacklight != null) {
++                mBacklight.reapply();
++            }
++        }
++
+         void setForceSurfaceControl(boolean forceSurfaceControl) {
+             mForceSurfaceControl = forceSurfaceControl;
+         }
+diff --git a/services/core/java/com/android/server/lights/LightsService.java b/services/core/java/com/android/server/lights/LightsService.java
+index f4f4f08ba..335b5a556 100644
+--- a/services/core/java/com/android/server/lights/LightsService.java
++++ b/services/core/java/com/android/server/lights/LightsService.java
+@@ -813,6 +813,15 @@ public class LightsService extends SystemService {
+             }
+         }
+ 
++        @Override
++        public void reapply() {
++            synchronized (this) {
++                if (mInitialized && !mMuted) {
++                    setLightUnchecked(mColor, mMode, mOnMS, mOffMS, mBrightnessMode);
++                }
++            }
++        }
++
+         private void setLightLocked(int color, int mode, int onMS, int offMS, int brightnessMode) {
+             if (shouldBeInLowPersistenceMode()) {
+                 brightnessMode = BRIGHTNESS_MODE_LOW_PERSISTENCE;
+diff --git a/services/core/java/com/android/server/lights/LogicalLight.java b/services/core/java/com/android/server/lights/LogicalLight.java
+index 47c1e9cd5..87108eef3 100644
+--- a/services/core/java/com/android/server/lights/LogicalLight.java
++++ b/services/core/java/com/android/server/lights/LogicalLight.java
+@@ -93,4 +93,10 @@ public abstract class LogicalLight {
+      * Set the VR mode of a display.
+      */
+     public abstract void setVrMode(boolean enabled);
++
++    /**
++     * Sends the last state to the HAL again, even if it did not change.
++     */
++    public void reapply() {
++    }
+ }
+-- 
+2.56.0
+
