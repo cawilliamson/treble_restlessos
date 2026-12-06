@@ -1,7 +1,7 @@
 From b5fed38a65c3ec14f7e809df75769ec3e25973b2 Mon Sep 17 00:00:00 2001
 From: Langsdorff <131063968+clangsdorff@users.noreply.github.com>
 Date: Wed, 4 Nov 2026 16:45:32 +0300
-Subject: [PATCH 1/1] init: log the boot to /cache on debug builds
+Subject: [PATCH 2/2] init: log the boot to /cache on debug builds
 
 when a boot hangs before adb comes up and the device has no working
 pstore (the forced reset clears ram), nothing from the failed boot

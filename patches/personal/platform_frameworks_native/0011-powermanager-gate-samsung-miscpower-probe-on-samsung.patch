@@ -1,7 +1,7 @@
 From 79897a3f408ed18d632d9bf92e5ed01540e034e0 Mon Sep 17 00:00:00 2001
 From: Langsdorff <131063968+clangsdorff@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 19:54:43 +0300
-Subject: [PATCH 11/12] powermanager: gate samsung miscpower probe on samsung
+Subject: [PATCH 11/13] powermanager: gate samsung miscpower probe on samsung
  devices
 
 trebledroid probes vendor.samsung.hardware.miscpower@2.0::ISehMiscPower

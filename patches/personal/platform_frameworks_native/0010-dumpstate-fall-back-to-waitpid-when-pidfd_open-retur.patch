@@ -1,7 +1,7 @@
 From ef1f80675216d13428c19b2fe20f9a52f7358886 Mon Sep 17 00:00:00 2001
 From: Langsdorff <131063968+clangsdorff@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 19:54:43 +0300
-Subject: [PATCH 10/12] dumpstate: fall back to waitpid when pidfd_open returns
+Subject: [PATCH 10/13] dumpstate: fall back to waitpid when pidfd_open returns
  ENOSYS
 
 on kernels older than 5.3 (such as 4.19), pidfd_open fails with ENOSYS,
