@@ -1,0 +1,29 @@
+From d77f2449f168381db98d7878368f5b079d118843 Mon Sep 17 00:00:00 2001
+From: Eula <66165341+Eula13@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 22:34:16 +0800
+Subject: [PATCH 2/2] gmscompat: allow blocking the missing Play Games app
+ notification
+
+Many games work without Play Games, but the prompt comes back whenever
+they bind to the games service. It already has its own channel, so make
+that channel blockable and let the user turn it off.
+---
+ src/app/grapheneos/gmscompat/Notifications.kt | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/app/grapheneos/gmscompat/Notifications.kt b/src/app/grapheneos/gmscompat/Notifications.kt
+index 99490c0..4213c6a 100644
+--- a/src/app/grapheneos/gmscompat/Notifications.kt
++++ b/src/app/grapheneos/gmscompat/Notifications.kt
+@@ -60,7 +60,7 @@ object Notifications {
+             ch(CH_MISSING_PERMISSION, R.string.missing_permission, IMPORTANCE_HIGH),
+             ch(CH_MISSING_OPTIONAL_PERMISSION, R.string.missing_optional_permission),
+             ch(CH_MISSING_APP, R.string.missing_app, IMPORTANCE_HIGH),
+-            ch(CH_MISSING_PLAY_GAMES_APP, R.string.notif_ch_missing_play_games_app, IMPORTANCE_HIGH),
++            ch(CH_MISSING_PLAY_GAMES_APP, R.string.notif_ch_missing_play_games_app, IMPORTANCE_HIGH).apply { isBlockable = true },
+             ch(CH_BACKGROUND_ACTIVITY_START, R.string.notif_channel_bg_activity_start, IMPORTANCE_HIGH),
+             ch(CH_APP_CRASHED, R.string.notif_ch_app_crash, IMPORTANCE_HIGH),
+             ch(CH_MANAGE_PLAY_INTEGRITY_API, R.string.notif_ch_manage_play_integrity_api, IMPORTANCE_HIGH).apply { isBlockable = true },
+-- 
+2.43.0
+
