@@ -1,0 +1,44 @@
+From e34d0136cb0982405630a4bfad20d1db9c4cec0e Mon Sep 17 00:00:00 2001
+From: Langsdorff <131063968+clangsdorff@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 22:03:40 +0300
+Subject: [PATCH 10/10] MediaCodec: restore surface generation after reconnect
+
+connectToSurface() sets the surface generation number and then
+disconnects and reconnects to clear stale free buffers. However,
+Surface::disconnect() resets the client-side mGenerationNumber to 0
+while BufferQueueCore retains the new generation number.
+
+When ACodec::handleSetSurface() later calls surface->attachBuffer()
+on legacy OMX decoders, Surface::attachBuffer() overwrites the
+buffer's generation number with mGenerationNumber (0), causing
+BufferQueueProducer::attachBuffer() to reject it with BAD_VALUE (-22)
+due to generation number mismatch.
+
+Re-apply setGenerationNumber() after surfaceConnectWithListener() so
+the client-side Surface stays in sync with BufferQueueCore.
+
+Assisted-by: LLM
+Signed-off-by: Langsdorff <131063968+clangsdorff@users.noreply.github.com>
+---
+ media/libstagefright/MediaCodec.cpp | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/media/libstagefright/MediaCodec.cpp b/media/libstagefright/MediaCodec.cpp
+index ccd7790..97b532c 100644
+--- a/media/libstagefright/MediaCodec.cpp
++++ b/media/libstagefright/MediaCodec.cpp
+@@ -7724,6 +7724,11 @@ status_t MediaCodec::connectToSurface(const sp<Surface> &surface, uint32_t *gene
+                     new OnBufferReleasedListener(*generation, mBufferChannel);
+             err = surfaceConnectWithListener(
+                     surface, listener, "connectToSurface(reconnect-with-listener)");
++            if (err == OK) {
++                // Surface::disconnect() resets client-side mGenerationNumber to 0,
++                // causing Surface::attachBuffer() to overwrite buffer generation with 0.
++                err = surface->setGenerationNumber(*generation);
++            }
+         }
+ 
+         if (err != OK) {
+-- 
+2.56.0
+
