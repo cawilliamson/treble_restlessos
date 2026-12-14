@@ -1,0 +1,28 @@
+From 86dbc455eb63b8ade5c95ae82d16c3faf4b7f2a8 Mon Sep 17 00:00:00 2001
+From: Langsdorff <131063968+clangsdorff@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 22:07:59 +0300
+Subject: [PATCH 54/54] vndk.rc: stop citsensor-hal-2-0 on Xiaomi garnet
+
+On Xiaomi garnet (Redmi Note 13 Pro 5G / POCO X6 5G), citsensor-hal-2-0
+runs continuously and floods logcat via libsensor-displayalgo, keeping
+logd awake and blocking deep sleep. Stop it once init starts it.
+
+Signed-off-by: Langsdorff <131063968+clangsdorff@users.noreply.github.com>
+---
+ vndk.rc | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/vndk.rc b/vndk.rc
+index 424938f..3862e37 100644
+--- a/vndk.rc
++++ b/vndk.rc
+@@ -186,3 +186,6 @@ on post-fs-data && property:ro.product.vendor.manufacturer=samsung
+     chown system radio /sys/class/power_supply/battery/battery_cycle
+     chown system radio /sys/class/power_supply/battery/batt_type
+     chmod 0660 /sys/class/power_supply/battery/batt_type
++
++on property:init.svc.citsensor-hal-2-0=running && property:ro.product.vendor.device=garnet
++    stop citsensor-hal-2-0
+-- 
+2.56.0
+
