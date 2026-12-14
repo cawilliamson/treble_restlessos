@@ -1,7 +1,7 @@
 From 22caa8c0569f0de5614393484a93e0bdba3fb16d Mon Sep 17 00:00:00 2001
 From: "Christopher A. Williamson" <contact@chrisaw.io>
 Date: Sun, 4 Oct 2026 20:51:23 +0100
-Subject: [PATCH 3/3] disable require_gralloc4_or_newer for the gsi
+Subject: [PATCH 3/4] disable require_gralloc4_or_newer for the gsi
 
 the cp2a release config enables libui's require_gralloc4_or_newer,
 which drops gralloc 2/3 fallback from graphicbuffermapper entirely.
