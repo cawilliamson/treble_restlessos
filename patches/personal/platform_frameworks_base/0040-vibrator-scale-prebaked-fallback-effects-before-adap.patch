@@ -1,0 +1,181 @@
+From c08b808c97a153a635e75f6468f435b9fb5928eb Mon Sep 17 00:00:00 2001
+From: Langsdorff <131063968+clangsdorff@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 22:04:29 +0300
+Subject: [PATCH 40/40] vibrator: scale prebaked fallback effects before
+ adapting
+
+With removeHidlSupport enabled, PrebakedFallbackAdapter replaces
+unsupported PrebakedSegments during adaptToDevice(), which runs after
+scaleEffects(). Fallbacks loaded from VibrationSettings carry
+DEFAULT_AMPLITUDE (-1.0f), so SetAmplitudeVibratorStep ends up calling
+IVibrator.setAmplitude(-1.0f) and failing with IllegalArgumentException.
+
+Scale each substituted fallback through VibrationScaler for the
+vibration's usage inside PrebakedFallbackAdapter before RampDownAdapter
+and the remaining segment adapters run.
+
+Assisted-by: LLM
+Signed-off-by: Langsdorff <131063968+clangsdorff@users.noreply.github.com>
+---
+ .../server/vibrator/DeviceAdapter.java        | 16 ++++++++++++--
+ .../android/server/vibrator/HalVibration.java | 21 +++++++++++++++++++
+ .../vibrator/PrebakedFallbackAdapter.java     | 13 +++++++++++-
+ .../vibrator/VibrationStepConductor.java      |  2 +-
+ 4 files changed, 48 insertions(+), 4 deletions(-)
+
+diff --git a/services/core/java/com/android/server/vibrator/DeviceAdapter.java b/services/core/java/com/android/server/vibrator/DeviceAdapter.java
+index aeaf418..5168279 100644
+--- a/services/core/java/com/android/server/vibrator/DeviceAdapter.java
++++ b/services/core/java/com/android/server/vibrator/DeviceAdapter.java
+@@ -17,6 +17,7 @@
+ package com.android.server.vibrator;
+ 
+ import android.annotation.NonNull;
++import android.annotation.Nullable;
+ import android.os.CombinedVibration;
+ import android.os.VibrationEffect;
+ import android.os.VibratorInfo;
+@@ -26,6 +27,7 @@ import android.util.SparseArray;
+ import java.util.ArrayList;
+ import java.util.Arrays;
+ import java.util.List;
++import java.util.function.UnaryOperator;
+ 
+ /**
+  * Adapts a {@link CombinedVibration} to a device by transforming each {@link VibrationEffect} to
+@@ -41,6 +43,7 @@ final class DeviceAdapter implements CombinedVibration.VibratorAdapter {
+     private final SparseArray<HalVibrator> mAvailableVibrators;
+     private final int[] mAvailableVibratorIds;
+ 
++    private final PrebakedFallbackAdapter mPrebakedFallbackAdapter;
+     /**
+      * The actual adapters that can replace VibrationEffectSegment entries from a list based on the
+      * VibratorInfo. They can be applied in a chain to a mutable list before a new VibrationEffect
+@@ -54,9 +57,8 @@ final class DeviceAdapter implements CombinedVibration.VibratorAdapter {
+     private final List<VibrationSegmentsValidator> mSegmentsValidators;
+ 
+     DeviceAdapter(VibrationSettings settings, SparseArray<HalVibrator> vibrators) {
++        mPrebakedFallbackAdapter = new PrebakedFallbackAdapter(settings.getFallbackEffects());
+         mSegmentAdapters = Arrays.asList(
+-                // Replace unsupported prebaked effects with fallback
+-                new PrebakedFallbackAdapter(settings.getFallbackEffects()),
+                 // Updates primitive delays to hardware supported pauses
+                 new PrimitiveDelayAdapter(),
+                 // Add extra ramp down segments as needed
+@@ -92,6 +94,11 @@ final class DeviceAdapter implements CombinedVibration.VibratorAdapter {
+ 
+     @Override
+     public VibrationEffect adaptToVibrator(int vibratorId, @NonNull VibrationEffect effect) {
++        return adaptToVibrator(vibratorId, effect, /* fallbackScaler= */ null);
++    }
++
++    VibrationEffect adaptToVibrator(int vibratorId, @NonNull VibrationEffect effect,
++            @Nullable UnaryOperator<VibrationEffect> fallbackScaler) {
+         if (!(effect instanceof VibrationEffect.Composed composed)) {
+             // Segments adapters can only apply to Composed effects.
+             return effect;
+@@ -107,6 +114,11 @@ final class DeviceAdapter implements CombinedVibration.VibratorAdapter {
+         List<VibrationEffectSegment> newSegments = new ArrayList<>(composed.getSegments());
+         int newRepeatIndex = composed.getRepeatIndex();
+ 
++        // Replace unsupported prebaked effects before running the remaining segment adapters
++        // so fallbacks get scaled to the vibration usage before RampDownAdapter reads them.
++        newRepeatIndex = mPrebakedFallbackAdapter.adaptToVibrator(
++                info, newSegments, newRepeatIndex, fallbackScaler);
++
+         int adapterCount = mSegmentAdapters.size();
+         for (int i = 0; i < adapterCount; i++) {
+             newRepeatIndex =
+diff --git a/services/core/java/com/android/server/vibrator/HalVibration.java b/services/core/java/com/android/server/vibrator/HalVibration.java
+index fd59354..010a969 100644
+--- a/services/core/java/com/android/server/vibrator/HalVibration.java
++++ b/services/core/java/com/android/server/vibrator/HalVibration.java
+@@ -143,6 +143,27 @@ final class HalVibration extends Vibration {
+         return true;
+     }
+ 
++    /**
++     * Adapts the {@link #getEffectToPlay()} to the device, scaling any prebaked fallback effects
++     * to this vibration's usage before they are inserted.
++     */
++    public boolean adaptToDevice(DeviceAdapter deviceAdapter, VibrationScaler scaler) {
++        int vibrationUsage = callerInfo.attrs.getUsage();
++        return adaptToDevice(new CombinedVibration.VibratorAdapter() {
++            @Override
++            public int[] getAvailableVibratorIds() {
++                return deviceAdapter.getAvailableVibratorIds();
++            }
++
++            @Override
++            public VibrationEffect adaptToVibrator(int vibratorId,
++                    @NonNull VibrationEffect effect) {
++                return deviceAdapter.adaptToVibrator(vibratorId, effect,
++                        fallback -> scaler.scale(fallback, vibrationUsage));
++            }
++        });
++    }
++
+     /** Return the effect that should be played by this vibration. */
+     public CombinedVibration getEffectToPlay() {
+         return mEffectToPlay;
+diff --git a/services/core/java/com/android/server/vibrator/PrebakedFallbackAdapter.java b/services/core/java/com/android/server/vibrator/PrebakedFallbackAdapter.java
+index 915722e..875f593 100644
+--- a/services/core/java/com/android/server/vibrator/PrebakedFallbackAdapter.java
++++ b/services/core/java/com/android/server/vibrator/PrebakedFallbackAdapter.java
+@@ -18,6 +18,7 @@ package com.android.server.vibrator;
+ 
+ import static android.os.Vibrator.VIBRATION_EFFECT_SUPPORT_YES;
+ 
++import android.annotation.Nullable;
+ import android.os.VibrationEffect;
+ import android.os.VibratorInfo;
+ import android.os.vibrator.Flags;
+@@ -29,6 +30,7 @@ import android.util.SparseArray;
+ 
+ import java.util.ArrayList;
+ import java.util.List;
++import java.util.function.UnaryOperator;
+ 
+ /** Adapter that replaces unsupported {@link PrebakedSegment} with fallback. */
+ final class PrebakedFallbackAdapter implements VibrationSegmentsAdapter {
+@@ -43,6 +45,11 @@ final class PrebakedFallbackAdapter implements VibrationSegmentsAdapter {
+     @Override
+     public int adaptToVibrator(VibratorInfo info, List<VibrationEffectSegment> segments,
+             int repeatIndex) {
++        return adaptToVibrator(info, segments, repeatIndex, /* fallbackScaler= */ null);
++    }
++
++    int adaptToVibrator(VibratorInfo info, List<VibrationEffectSegment> segments,
++            int repeatIndex, @Nullable UnaryOperator<VibrationEffect> fallbackScaler) {
+         if (!Flags.removeHidlSupport()) {
+             return repeatIndex;
+         }
+@@ -55,7 +62,11 @@ final class PrebakedFallbackAdapter implements VibrationSegmentsAdapter {
+                     || !prebaked.shouldFallback()) {
+                 continue;
+             }
+-            if (!(mFallbackEffects.get(effectId) instanceof VibrationEffect.Composed fallback)) {
++            VibrationEffect fallbackEffect = mFallbackEffects.get(effectId);
++            if (fallbackEffect != null && fallbackScaler != null) {
++                fallbackEffect = fallbackScaler.apply(fallbackEffect);
++            }
++            if (!(fallbackEffect instanceof VibrationEffect.Composed fallback)) {
+                 continue;
+             }
+             long startTimeMillis = prebaked.getStartTimeMillis();
+diff --git a/services/core/java/com/android/server/vibrator/VibrationStepConductor.java b/services/core/java/com/android/server/vibrator/VibrationStepConductor.java
+index 924b798..3ba6ba9 100644
+--- a/services/core/java/com/android/server/vibrator/VibrationStepConductor.java
++++ b/services/core/java/com/android/server/vibrator/VibrationStepConductor.java
+@@ -190,7 +190,7 @@ final class VibrationStepConductor {
+         // Scale resolves the default amplitudes from the effect before scaling them.
+         mVibration.scaleEffects(mVibrationScaler);
+ 
+-        if (!mVibration.adaptToDevice(mDeviceAdapter)) {
++        if (!mVibration.adaptToDevice(mDeviceAdapter, mVibrationScaler)) {
+             // Unable to adapt vibration effect for playback. This likely indicates the presence
+             // of unsupported segments. The original effect will be ignored.
+             return false;
+-- 
+2.56.0
+
