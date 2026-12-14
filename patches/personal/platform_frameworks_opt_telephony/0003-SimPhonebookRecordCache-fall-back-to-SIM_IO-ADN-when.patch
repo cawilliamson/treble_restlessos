@@ -1,53 +1,118 @@
-From 0bd7f5bb5c6ac53e43b7740c6769c755dc4599ca Mon Sep 17 00:00:00 2001
+From d28c0f34c11c2ee2e6772fc52ddb4604ca0a2708 Mon Sep 17 00:00:00 2001
 From: Langsdorff <131063968+clangsdorff@users.noreply.github.com>
-Date: Wed, 30 Sep 2026 23:32:52 +0300
-Subject: [PATCH 3/4] SimPhonebookRecordCache: fall back to SIM_IO ADN when the modem rejects the phonebook capacity query
+Date: Mon, 14 Dec 2026 20:36:49 +0300
+Subject: [PATCH 3/4] SimPhonebookRecordCache: Fall back to SIM_IO ADN on
+ REQUEST_NOT_SUPPORTED
 
+Some modems advertise CAPABILITY_SIM_PHONEBOOK_IN_MODEM through radio
+config but reject GET_SIM_PHONEBOOK_CAPACITY with REQUEST_NOT_SUPPORTED,
+leaving waiters blocked and Contacts showing no SIM entries.
+
+Mark the cache unsupported when the capacity query fails with
+REQUEST_NOT_SUPPORTED, wake pending waiters, and fall back to the SIM_IO
+ADN path in IccPhoneBookInterfaceManager without affecting modems that
+support the feature.
+
+Change-Id: I4cd4f8d440b6f219fa63bf4ae6065d9170999286
 ---
- .../telephony/uicc/SimPhonebookRecordCache.java      | 12 +++++++++++-
- 1 file changed, 11 insertions(+), 1 deletion(-)
+ .../IccPhoneBookInterfaceManager.java         | 24 ++++++++++++-------
+ .../uicc/SimPhonebookRecordCache.java         | 19 +++++++++++++++
+ 2 files changed, 34 insertions(+), 9 deletions(-)
 
+diff --git a/src/java/com/android/internal/telephony/IccPhoneBookInterfaceManager.java b/src/java/com/android/internal/telephony/IccPhoneBookInterfaceManager.java
+index ab62aa4..097df75 100644
+--- a/src/java/com/android/internal/telephony/IccPhoneBookInterfaceManager.java
++++ b/src/java/com/android/internal/telephony/IccPhoneBookInterfaceManager.java
+@@ -350,17 +350,23 @@ public class IccPhoneBookInterfaceManager {
+             if (usesPbCache(efid)) {
+                 mSimPbRecordCache.requestLoadAllPbRecords(response);
+                 waitForResult(loadRequest);
+-                return (List<AdnRecord>) loadRequest.mResult;
+-            } else {
+-                if (mAdnCache != null) {
+-                    mAdnCache.requestLoadAllAdnLike(efid,
+-                            mAdnCache.extensionEfForEf(efid), response);
+-                    waitForResult(loadRequest);
++                if (mSimPbRecordCache.isEnabled()) {
+                     return (List<AdnRecord>) loadRequest.mResult;
+-                } else {
+-                    loge("Failure while trying to load from SIM due to uninitialised adncache");
+-                    return null;
+                 }
++                // Modem rejected the capacity query with REQUEST_NOT_SUPPORTED;
++                // fall back to the SIM_IO ADN path.
++                loadRequest.mStatus.set(false);
++                loadRequest.mResult = null;
++                response = mBaseHandler.obtainMessage(EVENT_LOAD_DONE, loadRequest);
++            }
++            if (mAdnCache != null) {
++                mAdnCache.requestLoadAllAdnLike(efid,
++                        mAdnCache.extensionEfForEf(efid), response);
++                waitForResult(loadRequest);
++                return (List<AdnRecord>) loadRequest.mResult;
++            } else {
++                loge("Failure while trying to load from SIM due to uninitialised adncache");
++                return null;
+             }
+         }
+     }
 diff --git a/src/java/com/android/internal/telephony/uicc/SimPhonebookRecordCache.java b/src/java/com/android/internal/telephony/uicc/SimPhonebookRecordCache.java
-index 60bf459..7b4d31f 100644
+index 60bf459..168d171 100644
 --- a/src/java/com/android/internal/telephony/uicc/SimPhonebookRecordCache.java
 +++ b/src/java/com/android/internal/telephony/uicc/SimPhonebookRecordCache.java
-@@ -88,6 +88,7 @@ public class SimPhonebookRecordCache extends Handler {
+@@ -25,6 +25,7 @@ import android.telephony.Rlog;
+ import android.telephony.TelephonyManager;
+ 
+ import com.android.internal.annotations.VisibleForTesting;
++import com.android.internal.telephony.CommandException;
+ import com.android.internal.telephony.CommandsInterface;
+ import com.android.internal.telephony.RadioInterfaceCapabilityController;
+ 
+@@ -88,6 +89,7 @@ public class SimPhonebookRecordCache extends Handler {
      private AtomicBoolean mIsRecordLoading = new AtomicBoolean(false);
      private AtomicBoolean mIsInRetry = new AtomicBoolean(false);
      private AtomicBoolean mIsInitialized = new AtomicBoolean(false);
-+    private AtomicBoolean mIsCapacityProbed = new AtomicBoolean(false);
++    private AtomicBoolean mIsUnsupported = new AtomicBoolean(false);
  
      // People waiting for SIM phonebook records to be loaded
      ArrayList<Message> mAdnLoadingWaiters = new ArrayList<Message>();
-@@ -115,11 +116,19 @@ public class SimPhonebookRecordCache extends Handler {
+@@ -115,6 +117,9 @@ public class SimPhonebookRecordCache extends Handler {
       * @return true if this feature is supported
       */
      public boolean isEnabled() {
-+        if (mIsInitialized.get()) {
-+            return true;
++        if (mIsUnsupported.get()) {
++            return false;
 +        }
          boolean isEnabled = RadioInterfaceCapabilityController
                  .getInstance()
                  .getCapabilities()
-                 .contains(TelephonyManager.CAPABILITY_SIM_PHONEBOOK_IN_MODEM);
--        return mIsInitialized.get() || isEnabled;
-+        // Some vendor RILs advertise the capability but reject GET_SIM_PHONEBOOK_CAPACITY
-+        // with REQUEST_NOT_SUPPORTED, so stay on the SIM_IO ADN path until the modem answers.
-+        if (isEnabled && mIsCapacityProbed.compareAndSet(false, true)) {
-+            getSimPhonebookCapacity();
-+        }
-+        return false;
-     }
- 
-     public void dispose() {
-@@ -136,6 +145,7 @@ public class SimPhonebookRecordCache extends Handler {
+@@ -136,6 +141,7 @@ public class SimPhonebookRecordCache extends Handler {
          mIsRecordLoading.set(false);
          mIsInRetry.set(false);
          mIsInitialized.set(false);
-+        mIsCapacityProbed.set(false);
++        mIsUnsupported.set(false);
          mIsUpdateDone = false;
      }
  
+@@ -362,6 +368,19 @@ public class SimPhonebookRecordCache extends Handler {
+                         mAdnCapacity.set(new AdnCapacity());
+                     }
+                     invalidateSimPbCache();
++                    if (ar != null && ar.exception instanceof CommandException
++                            && ((CommandException) ar.exception).getCommandError()
++                                    == CommandException.Error.REQUEST_NOT_SUPPORTED) {
++                        mIsUnsupported.set(true);
++                        sendResponsesToWaitersWithError();
++                        synchronized (mUpdateRequests) {
++                            for (UpdateRequest req : mUpdateRequests) {
++                                req.responseResult(new RuntimeException(
++                                        "SIM phonebook not supported", ar.exception));
++                            }
++                            mUpdateRequests.clear();
++                        }
++                    }
+                 }
+                 break;
+             case EVENT_PHONEBOOK_RECORDS_RECEIVED:
 -- 
-2.55.0
-
+2.56.0
