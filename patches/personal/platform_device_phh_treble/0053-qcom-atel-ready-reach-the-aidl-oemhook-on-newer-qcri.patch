@@ -1,7 +1,7 @@
 From 24e44e91dd4fd3b34f8ec178cdca00febcb5d41c Mon Sep 17 00:00:00 2001
 From: mkadrlik <mkadrlik@users.noreply.github.com>
 Date: Fri, 20 Nov 2026 12:11:34 -0600
-Subject: [PATCH 53/53] qcom-atel-ready: reach the aidl oemhook on newer qcril
+Subject: [PATCH 53/54] qcom-atel-ready: reach the aidl oemhook on newer qcril
 
 newer qcril (sm8750, android 16 vendors) only registers the oem hook as
 the aidl vendor.qti.hardware.radio.qcrilhook.IQtiOemHook/oemhookN, so

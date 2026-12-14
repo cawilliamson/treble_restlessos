@@ -1,7 +1,7 @@
 From 4e112f41e05ec51e2ca3cbbc5aba22ef2ffc49d4 Mon Sep 17 00:00:00 2001
 From: Langsdorff <131063968+clangsdorff@users.noreply.github.com>
 Date: Tue, 24 Nov 2026 23:21:19 +0300
-Subject: [PATCH 9/9] audiopolicy: treat hidl mix ports as routable
+Subject: [PATCH 9/10] audiopolicy: treat hidl mix ports as routable
 
 Dynamic profiles only get a device added to their routable list when
 getAudioMixPort() succeeds, but the HIDL implementation returns
