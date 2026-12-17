@@ -1,7 +1,7 @@
 From 0a150439de01f4b909c27b189dd826dd305ff35d Mon Sep 17 00:00:00 2001
 From: Langsdorff <131063968+clangsdorff@users.noreply.github.com>
 Date: Sun, 6 Dec 2026 13:02:48 +0300
-Subject: [PATCH 39/40] display: reapply the backlight after the first frame on
+Subject: [PATCH 39/41] display: reapply the backlight after the first frame on
  power on
 
 surfaceflinger reports when the first frame after a display power on

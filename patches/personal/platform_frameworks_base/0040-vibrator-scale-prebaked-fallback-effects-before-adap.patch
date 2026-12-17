@@ -1,7 +1,7 @@
 From c08b808c97a153a635e75f6468f435b9fb5928eb Mon Sep 17 00:00:00 2001
 From: Langsdorff <131063968+clangsdorff@users.noreply.github.com>
 Date: Mon, 14 Dec 2026 22:04:29 +0300
-Subject: [PATCH 40/40] vibrator: scale prebaked fallback effects before
+Subject: [PATCH 40/41] vibrator: scale prebaked fallback effects before
  adapting
 
 With removeHidlSupport enabled, PrebakedFallbackAdapter replaces
