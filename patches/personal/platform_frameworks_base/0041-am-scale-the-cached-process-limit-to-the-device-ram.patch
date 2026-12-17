@@ -1,0 +1,75 @@
+From 596fad080d3f9c9525c8fa58025af5bf254363e8 Mon Sep 17 00:00:00 2001
+From: Langsdorff <131063968+clangsdorff@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 16:51:07 +0300
+Subject: [PATCH 41/41] am: scale the cached process limit to the device ram
+
+Android 17 raised config_customizedMaxCachedProcesses to 1024 and
+relies on the freezer and lmkd to keep cached apps in check. On the
+1.5 to 4 GB devices a GSI usually lands on, that many cached apps keep
+lmkd killing and zram thrashing.
+
+When the limit is still the AOSP default, pick it from MemTotal: 16 up
+to 1.5 GB, 20 for 2 GB, 24 for 3 GB, 32 for 4 GB and 48 for 6 GB. A
+vendor overlay value and the activity_manager max_cached_processes
+device_config flag still take precedence.
+
+Assisted-by: LLM
+Signed-off-by: Langsdorff <131063968+clangsdorff@users.noreply.github.com>
+---
+ .../server/am/ActivityManagerConstants.java   | 26 +++++++++++++++++--
+ 1 file changed, 24 insertions(+), 2 deletions(-)
+
+diff --git a/services/core/java/com/android/server/am/ActivityManagerConstants.java b/services/core/java/com/android/server/am/ActivityManagerConstants.java
+index 0a388844c..aca33115d 100644
+--- a/services/core/java/com/android/server/am/ActivityManagerConstants.java
++++ b/services/core/java/com/android/server/am/ActivityManagerConstants.java
+@@ -46,6 +46,7 @@ import android.os.Build;
+ import android.os.Handler;
+ import android.os.Message;
+ import android.os.PowerExemptionManager;
++import android.os.Process;
+ import android.os.SystemClock;
+ import android.os.SystemProperties;
+ import android.provider.DeviceConfig;
+@@ -1466,8 +1467,9 @@ final class ActivityManagerConstants extends ContentObserver {
+                 context.getResources().getStringArray(
+                         com.android.internal.R.array.config_keep_warming_services))
+                 .map(ComponentName::unflattenFromString).collect(Collectors.toSet()));
+-        mCustomizedMaxCachedProcesses = context.getResources().getInteger(
+-                com.android.internal.R.integer.config_customizedMaxCachedProcesses);
++        mCustomizedMaxCachedProcesses = scaleMaxCachedProcessesForRam(
++                context.getResources().getInteger(
++                        com.android.internal.R.integer.config_customizedMaxCachedProcesses));
+         CUR_MAX_CACHED_PROCESSES = mCustomizedMaxCachedProcesses;
+         CUR_MAX_EMPTY_PROCESSES = computeEmptyProcessLimit(CUR_MAX_CACHED_PROCESSES);
+ 
+@@ -1566,6 +1568,26 @@ final class ActivityManagerConstants extends ContentObserver {
+         return totalProcessLimit/2;
+     }
+ 
++    private static int scaleMaxCachedProcessesForRam(int configured) {
++        if (configured != DEFAULT_MAX_CACHED_PROCESSES) {
++            return configured;
++        }
++        // MemTotal sits below the marketed size, a 4 GB device reports ~3.6 GiB
++        final long totalMb = Process.getTotalMemory() / (1024 * 1024);
++        if (totalMb <= 1600) {
++            return 16;
++        } else if (totalMb <= 2250) {
++            return 20;
++        } else if (totalMb <= 3250) {
++            return 24;
++        } else if (totalMb <= 4600) {
++            return 32;
++        } else if (totalMb <= 6600) {
++            return 48;
++        }
++        return configured;
++    }
++
+     @Override
+     public void onChange(boolean selfChange, Uri uri) {
+         if (uri == null) return;
+-- 
+2.56.0
+
