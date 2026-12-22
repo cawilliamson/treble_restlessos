@@ -21,7 +21,9 @@ permissions:
 env:
   AWS_REGION: eu-west-2
   EC2_SMALL_INSTANCE: m7i.xlarge
-  EC2_LARGE_INSTANCE: c7i.48xlarge
+  EC2_BUILD_INSTANCE_TYPES: >-
+    c7i.48xlarge,c7i.24xlarge,c7i.16xlarge,c7i.12xlarge,
+    c7i.8xlarge,c7i.4xlarge
   EC2_SRC_VOLUME_SIZE: 1000
 
 concurrency:
@@ -69,7 +71,7 @@ jobs:
           echo "target_az=$(echo "$result" | jq -r .az)" >> "$GITHUB_OUTPUT"
           echo "selected az: $(echo "$result" | jq -r .az)"
         env:
-          EC2_LARGE_INSTANCE: ${{ env.EC2_LARGE_INSTANCE }}
+          EC2_INSTANCE_TYPES: ${{ env.EC2_BUILD_INSTANCE_TYPES }}
           EC2_SMALL_INSTANCE: ${{ env.EC2_SMALL_INSTANCE }}
           EC2_SUBNET_ID_A: ${{ steps.tofu.outputs.subnet_id_a }}
           EC2_SUBNET_ID_B: ${{ steps.tofu.outputs.subnet_id_b }}
@@ -84,7 +86,7 @@ jobs:
         with:
           max_attempts: 60
           retry_wait_seconds: 60
-          timeout_minutes: 10
+          timeout_minutes: 20
           command: .github/scripts/ec2.sh provision
         env:
           EC2_INSTANCE_TYPE: ${{ env.EC2_SMALL_INSTANCE }}
@@ -203,10 +205,10 @@ jobs:
         with:
           max_attempts: 60
           retry_wait_seconds: 60
-          timeout_minutes: 10
+          timeout_minutes: 20
           command: .github/scripts/ec2.sh provision
         env:
-          EC2_INSTANCE_TYPE: ${{ env.EC2_LARGE_INSTANCE }}
+          EC2_INSTANCE_TYPES: ${{ env.EC2_BUILD_INSTANCE_TYPES }}
           EC2_SUBNET_ID: ${{ needs.deploy-infrastructure.outputs.target_subnet_id }}
           EC2_SG_ID: ${{ needs.deploy-infrastructure.outputs.security_group_id }}
           EC2_AMI_ID: ${{ needs.deploy-infrastructure.outputs.ami_id }}
@@ -214,7 +216,6 @@ jobs:
           BUILD_SSH_KEY: ${{ secrets.BUILD_SSH_KEY }}
           PACKAGES: "bc bison build-essential ccache curl flex g++-multilib gcc-multilib git git-lfs gnupg gperf imagemagick jq lib32readline-dev lib32z1-dev liblz4-tool libssl-dev libxml2 libxml2-utils lzop openjdk-11-jdk pngcrush python3 rsync schedtool squashfs-tools unzip wget xsltproc xz-utils zip zlib1g-dev zsync"
           RUNNER_LABEL: ${{ steps.label.outputs.label }}
-          EC2_MARKET_TYPE: spot
           EC2_ROOT_VOLUME: "100"
       - name: Attach data volume
         run: .github/scripts/ebs.sh attach
@@ -310,7 +311,7 @@ jobs:
         with:
           max_attempts: 60
           retry_wait_seconds: 60
-          timeout_minutes: 10
+          timeout_minutes: 20
           command: .github/scripts/ec2.sh provision
         env:
           EC2_INSTANCE_TYPE: ${{ env.EC2_SMALL_INSTANCE }}

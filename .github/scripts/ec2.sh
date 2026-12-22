@@ -12,10 +12,12 @@ gh_api() { curl -sS --fail-with-body -H "Accept: application/vnd.github+json" -H
 # retry is handled by nick-fields/retry in the workflow
 # --------------------------------------------------------------------------
 provision() {
-  local inst_type="${EC2_INSTANCE_TYPE:?}" subnet="${EC2_SUBNET_ID:?}"
+  # descending list of instance types to try until one gets spot capacity
+  local inst_types="${EC2_INSTANCE_TYPES:-${EC2_INSTANCE_TYPE:?}}" subnet="${EC2_SUBNET_ID:?}"
+  inst_types=$(echo "$inst_types" | tr -d ' ')
   local sg="${EC2_SG_ID:?}" ami="${EC2_AMI_ID:?}"
   local label="${RUNNER_LABEL:?}" packages="${PACKAGES:-}"
-  local market="${EC2_MARKET_TYPE:-}" root_vol="${EC2_ROOT_VOLUME:-30}"
+  local status_wait="${EC2_CAPACITY_WAIT:-45}" root_vol="${EC2_ROOT_VOLUME:-30}"
   local data_vol="${EC2_DATA_VOLUME:-}" tag="gsi-build"
 
   # 1. jit runner config
@@ -104,26 +106,72 @@ provision() {
     printf '%s\n' 'cd /opt/actions-runner && sudo -u github ./run.sh --jitconfig "$(cat /opt/jitconfig)"'
   } >"$ud_file"
 
-  # 3. launch
-  local -a market_args=()
-  [ -n "$market" ] && market_args=(--instance-market-options "{\"MarketType\":\"${market}\",\"SpotOptions\":{\"SpotInstanceType\":\"one-time\",\"InstanceInterruptionBehavior\":\"terminate\"}}")
+  # 3. launch: always spot, largest instance type first, falling back to
+  # smaller types in order if a type gets no capacity in the target az
+  local -a market_args=(--instance-market-options '{"MarketType":"spot","SpotOptions":{"SpotInstanceType":"one-time","InstanceInterruptionBehavior":"terminate"}}')
   local -a bdm_args=("DeviceName=/dev/sda1,Ebs={VolumeSize=${root_vol},VolumeType=gp3,DeleteOnTermination=true}")
   [ -n "$data_vol" ] && bdm_args+=("DeviceName=/dev/sdf,Ebs={VolumeSize=${data_vol},VolumeType=gp3,DeleteOnTermination=true}")
 
-  # 3. launch
-  echo "Launching ${inst_type} in ${subnet}..."
-  local iid
-  iid=$(aws ec2 run-instances --region "$REGION" \
-    --image-id "$ami" --instance-type "$inst_type" --subnet-id "$subnet" \
-    --security-group-ids "$sg" --instance-initiated-shutdown-behavior terminate \
-    "${market_args[@]}" --block-device-mappings "${bdm_args[@]}" \
-    --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=${tag}-${label}},{Key=Project,Value=${tag}},{Key=Ephemeral,Value=true}]" \
-    "ResourceType=volume,Tags=[{Key=Project,Value=${tag}},{Key=Ephemeral,Value=true}]" \
-    --user-data "file://${ud_file}" --query 'Instances[0].InstanceId' --output text)
+  local iid=""
+  cleanup() {
+    [ -z "$iid" ] && return 0
+    echo "Terminating instance ${iid}..."
+    aws ec2 terminate-instances --region "$REGION" --instance-ids "$iid" >/dev/null 2>&1 || true
+  }
+  trap cleanup EXIT
+
+  local inst_type errf state deadline
+  for inst_type in ${inst_types//,/ }; do
+    echo "Launching ${inst_type} (spot) in ${subnet}..."
+    errf=$(mktemp)
+    if ! iid=$(aws ec2 run-instances --region "$REGION" \
+      --image-id "$ami" --instance-type "$inst_type" --subnet-id "$subnet" \
+      --security-group-ids "$sg" --instance-initiated-shutdown-behavior terminate \
+      "${market_args[@]}" --block-device-mappings "${bdm_args[@]}" \
+      --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=${tag}-${label}},{Key=Project,Value=${tag}},{Key=Ephemeral,Value=true}]" \
+      "ResourceType=volume,Tags=[{Key=Project,Value=${tag}},{Key=Ephemeral,Value=true}]" \
+      --user-data "file://${ud_file}" --query 'Instances[0].InstanceId' --output text 2>"$errf"); then
+      echo "  ${inst_type} launch failed: $(tail -n1 "$errf")"
+      rm -f "$errf"
+      iid=""
+      continue
+    fi
+    rm -f "$errf"
+
+    # 4. wait running — bounded, so a pending spot request without capacity
+    # moves on to the next smaller type rather than looping
+    deadline=$((SECONDS + status_wait))
+    while :; do
+      state=$(aws ec2 describe-instances --region "$REGION" --instance-ids "$iid" \
+        --query 'Reservations[0].Instances[0].State.Name' --output text 2>/dev/null || echo unknown)
+      [ "$state" = running ] && break
+      case "$state" in
+      pending) ;;
+      unknown | None) ;;
+      *)
+        echo "  ${inst_type} instance ${iid} entered state '${state}', trying next type"
+        iid=""
+        continue 2
+        ;;
+      esac
+      if [ "$SECONDS" -ge "$deadline" ]; then
+        echo "  no spot capacity for ${inst_type} after ${status_wait}s (state '${state}'), trying next type"
+        cleanup
+        iid=""
+        continue 2
+      fi
+      sleep 5
+    done
+    echo "Instance ${iid} running as ${inst_type}"
+    break
+  done
   rm -f "$ud_file"
 
-  # 4. wait running
-  echo "Instance ${iid} — waiting for running state..."
+  [ -z "$iid" ] && {
+    echo "ERROR: no spot capacity for any of: ${inst_types}"
+    exit 1
+  }
+  echo "Instance ${iid} (${inst_type}) — waiting for running state..."
   aws ec2 wait instance-running --region "$REGION" --instance-ids "$iid"
 
   # 5. get subnet + data volume id
@@ -169,7 +217,10 @@ provision() {
     echo "subnet_id=${sn}"
     [ -n "$vid" ] && [ "$vid" != "None" ] && echo "data_volume_id=${vid}"
   } >>"$GITHUB_OUTPUT"
-  echo "Provisioned ${iid} in subnet ${sn}"
+  echo "Provisioned ${iid} (${inst_type}) in subnet ${sn}"
+  # keep the instance; disarm the cleanup trap
+  iid=""
+  trap - EXIT
 }
 
 # --------------------------------------------------------------------------
@@ -179,7 +230,8 @@ provision() {
 # used this run, and print the corresponding subnet id.
 # --------------------------------------------------------------------------
 select_az() {
-  local inst_type="${EC2_LARGE_INSTANCE:?}"
+  local inst_types="${EC2_INSTANCE_TYPES:-${EC2_LARGE_INSTANCE:?}}"
+  inst_types=$(echo "$inst_types" | tr -d ' ')
   local subnet_a="${EC2_SUBNET_ID_A:?}"
   local subnet_b="${EC2_SUBNET_ID_B:?}"
   local subnet_c="${EC2_SUBNET_ID_C:?}"
@@ -202,7 +254,7 @@ select_az() {
   local all_scores="[]" sample i
   for ((i = 1; i <= samples; i++)); do
     if sample=$(aws ec2 get-spot-placement-scores \
-      --instance-types "$inst_type" \
+      --instance-types ${inst_types//,/ } \
       --target-capacity 1 \
       --single-availability-zone \
       --region "$REGION" \
@@ -231,29 +283,31 @@ select_az() {
   echo "aggregated spot placement scores (max / sum):" >&2
   echo "$scores" | jq -r '.SpotPlacementScores[] | "  \(.AvailabilityZoneId): \(.Score) / \(.Total)"' >&2
 
-  # hard availability: an AZ can only host the run if it sells every instance
-  # type used (large for build, small for sync/sign). spot placement scores
-  # say nothing about this.
-  local offered small="${EC2_SMALL_INSTANCE:-$inst_type}"
+  # hard availability: an AZ can only host the run if it sells the small
+  # instance (sync/sign) and at least one build instance type. spot placement
+  # scores say nothing about this.
+  local offered small="${EC2_SMALL_INSTANCE:-${inst_types%%,*}}"
   offered=$(aws ec2 describe-instance-type-offerings --region "$REGION" \
     --location-type availability-zone \
-    --filters "Name=instance-type,Values=${inst_type},${small}" \
+    --filters "Name=instance-type,Values=${inst_types},${small}" \
     --query 'InstanceTypeOfferings[].{type:InstanceType,az:Location}' \
     --output json) || {
     echo "ERROR: failed to describe instance type offerings" >&2
     exit 1
   }
 
-  local eligible
+  local eligible big
+  big=$(echo "$inst_types" | jq -Rc 'split(",")')
   eligible=$(echo "$az_map" | jq -c --argjson off "$offered" \
-    --arg big "$inst_type" --arg small "$small" '
-    [.[] | select(.name as $n
-      | (([$off[] | select(.az == $n) | .type] | index($big)) and
-         ([$off[] | select(.az == $n) | .type] | index($small))))
+    --argjson big "$big" --arg small "$small" '
+    [.[] | . as $a
+      | {id: .id, types: [$off[] | select(.az == $a.name) | .type]}
+      | select((.types | index($small)) != null
+               and ([.types[] | select(. as $t | $big | index($t))] | length > 0))
       | .id] | unique')
   echo "eligible az ids: ${eligible}" >&2
   [ "$eligible" = "[]" ] && {
-    echo "ERROR: no remaining AZ offers both ${inst_type} and ${small}" >&2
+    echo "ERROR: no remaining AZ offers ${small} and any of ${inst_types}" >&2
     exit 1
   }
 
