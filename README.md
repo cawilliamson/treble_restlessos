@@ -93,13 +93,6 @@ incremental updates.
 zsync2 <url to .zsync file> -i <full path to previous .img file>
 ```
 
-For example:
-
-```sh
-zsync2 https://build.chrisaw.io/RestlessOS-ab-16-202603261200/zsync/RestlessOS-arm64-ab-16-202603261200.img.zsync \
-    -i ~/Downloads/RestlessOS-arm64-ab-16-202603201400.img
-```
-
 > **Note:** point `-i` at the uncompressed `.img` file, not the `.img.xz`
 > archive. If you only have the `.xz`, decompress it first with
 > `xz -dk <file>.img.xz`.

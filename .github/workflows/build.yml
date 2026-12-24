@@ -492,17 +492,6 @@ jobs:
             git log --format='- %s' --no-merges "${RANGE}"
           } > /mnt/src/out/CHANGELOG.md
           cat /mnt/src/out/CHANGELOG.md
-      - name: Upload to build.chrisaw.io
-        uses: nick-fields/retry@v4
-        with:
-          timeout_minutes: 30
-          max_attempts: 2
-          retry_wait_seconds: 30
-          command: |
-            R="${{ steps.compress.outputs.release_name }}"
-            REMOTE="build.chrisaw.io:/var/www/build.chrisaw.io/${R}"
-            rsync -acvz --mkpath --timeout=120 --partial --partial-dir=.rsync-partial /mnt/src/out/*.img.xz /mnt/src/out/*.sha512sum /mnt/src/out/CHANGELOG.md "${REMOTE}/"
-            rsync -acvz --mkpath --timeout=120 --partial --partial-dir=.rsync-partial /mnt/src/out/zsync/ "${REMOTE}/zsync/"
       - if: github.event.inputs.debug_build != 'true'
         name: Publish GitHub release
         uses: ncipollo/release-action@v1
